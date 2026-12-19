@@ -3,6 +3,7 @@
 //! The token is a live account credential: in-memory only, never logged/persisted/sent.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use base64::Engine;
 use keyvalues_parser::{Value, Vdf};
@@ -38,6 +39,54 @@ impl core::fmt::Debug for AuthContext {
             .field("refresh_token", &"<redacted>")
             .finish()
     }
+}
+
+/// The `--steam-account` values: when set, only these accounts are used. Unset (or empty)
+/// means every remembered account.
+static ACCOUNT_FILTER: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Restrict Game Coordinator requests to the given accounts, each an account name, a
+/// `SteamID64` or a 32-bit account id. Call once at startup, before any GC work.
+pub(crate) fn set_account_filter(accounts: Vec<String>) {
+    let accounts = accounts
+        .into_iter()
+        .map(|a| a.trim().to_lowercase())
+        .filter(|a| !a.is_empty())
+        .collect();
+    if ACCOUNT_FILTER.set(accounts).is_err() {
+        warn!("gc: Steam account filter was already set, ignoring");
+    }
+}
+
+/// Whether `filter` lets the account through. `account_name` is already lowercase.
+fn account_selected(filter: &[String], steam_id64: u64, account_name: &str) -> bool {
+    filter.is_empty()
+        || filter.iter().any(|f| {
+            f == account_name
+                || f.parse::<u64>()
+                    .is_ok_and(|id| id == steam_id64 || id == u64::from(account_id_of(steam_id64)))
+        })
+}
+
+/// Drops the accounts `filter` doesn't select, so their saved sessions are never read.
+fn apply_account_filter(
+    accounts: Vec<(u64, String)>,
+    filter: &[String],
+) -> Result<Vec<(u64, String)>, GcError> {
+    if filter.is_empty() {
+        return Ok(accounts);
+    }
+    let selected: Vec<_> = accounts
+        .into_iter()
+        .filter(|(steam_id64, name)| account_selected(filter, *steam_id64, name))
+        .collect();
+    if selected.is_empty() {
+        return Err(err(format!(
+            "no Steam account on this PC matches --steam-account {}",
+            filter.join(", ")
+        )));
+    }
+    Ok(selected)
 }
 
 fn err(msg: impl Into<String>) -> GcError {
@@ -105,8 +154,12 @@ fn all_account_ids(steam_dir: &Path) -> Result<Vec<(u64, String)>, GcError> {
 /// Accounts that are logged out, have "remember me" off, or fail to decrypt are
 /// skipped with a warning rather than failing the whole recovery — this is what
 /// makes multi-account best-effort (some accounts simply can't do requests).
+/// With `--steam-account`, only the selected accounts are considered, and the filter is
+/// applied before `local.vdf` is read: other accounts' saved sessions are never touched.
 pub(crate) fn recover_all() -> Result<Vec<AuthContext>, GcError> {
     let steam_dir = crate::steam_dir::primary().ok_or_else(|| err("Steam not found"))?;
+    let filter = ACCOUNT_FILTER.get().map_or(&[][..], Vec::as_slice);
+    let accounts = apply_account_filter(all_account_ids(steam_dir)?, filter)?;
     let local_vdf = local_vdf_path(steam_dir)?;
     let text = std::fs::read_to_string(&local_vdf)
         .map_err(|e| err(format!("cannot read local.vdf: {e}")))?;
@@ -115,7 +168,7 @@ pub(crate) fn recover_all() -> Result<Vec<AuthContext>, GcError> {
         .map_err(|e| err(format!("cannot parse local.vdf: {e}")))?;
 
     let mut contexts = Vec::new();
-    for (steam_id64, account_name) in all_account_ids(steam_dir)? {
+    for (steam_id64, account_name) in accounts {
         let recovered = connect_cache_blob(&vdf, &account_name)
             .and_then(|blob| decrypt_blob(&blob, &account_name))
             .and_then(|jwt| steam_id_from_jwt(&jwt).map(|sub| (jwt, sub)));
@@ -315,6 +368,32 @@ mod tests {
             connect_cache_blob(&parse(&text), "someuser").ok(),
             Some(vec![0x0a, 0x0b])
         );
+    }
+
+    fn accounts() -> Vec<(u64, String)> {
+        vec![
+            (76561197960287930, "main".to_string()),
+            (76561198000000000, "family".to_string()),
+        ]
+    }
+
+    #[test]
+    fn account_filter_empty_keeps_all() {
+        assert_eq!(apply_account_filter(accounts(), &[]).unwrap(), accounts());
+    }
+
+    #[test]
+    fn account_filter_matches_name_steam_id64_and_account_id() {
+        for f in ["main", "76561197960287930", "22202"] {
+            let kept = apply_account_filter(accounts(), &[f.to_string()]).unwrap();
+            assert_eq!(kept, vec![(76561197960287930, "main".to_string())], "{f}");
+        }
+    }
+
+    #[test]
+    fn account_filter_without_match_is_an_error() {
+        let e = apply_account_filter(accounts(), &["nobody".to_string()]).unwrap_err();
+        assert!(e.to_string().contains("--steam-account"), "{e}");
     }
 
     #[test]

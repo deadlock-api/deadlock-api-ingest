@@ -29,6 +29,15 @@ struct Args {
     #[arg(long)]
     no_gc: bool,
 
+    /// Only use this Steam account for Game Coordinator requests: its login name, 64-bit Steam ID
+    /// or account id. Repeat for several accounts. Other accounts' saved sessions are not read
+    #[arg(
+        long = "steam-account",
+        value_name = "ACCOUNT",
+        conflicts_with = "no_gc"
+    )]
+    steam_accounts: Vec<String>,
+
     /// Disable reading match salts from Deadlock's memory while it runs
     #[arg(long)]
     no_memory: bool,
@@ -191,6 +200,8 @@ fn main() {
         info!("Log files are being written to: {}", log_dir.display());
     }
 
+    gc::set_account_filter(args.steam_accounts);
+
     if args.own_matches {
         std::process::exit(i32::from(!gc::run_own_matches_blocking()));
     }
@@ -320,6 +331,24 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn steam_account_is_repeatable() {
+        let args = Args::try_parse_from([
+            "deadlock-api-ingest",
+            "--steam-account",
+            "main",
+            "--steam-account",
+            "76561197960287930",
+        ])
+        .unwrap();
+        assert_eq!(args.steam_accounts, ["main", "76561197960287930"]);
+        assert!(
+            Args::try_parse_from(["deadlock-api-ingest", "--steam-account", "x", "--no-gc"])
+                .is_err()
+        );
+    }
+
     use std::time::Instant;
 
     #[test]

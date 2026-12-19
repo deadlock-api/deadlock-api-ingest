@@ -23,6 +23,17 @@ in
         using the saved Steam sessions on this Mac (see the README).
       '';
     };
+
+    steamAccounts = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "my_login_name" ];
+      description = ''
+        Only use these Steam accounts (login name, 64-bit Steam ID or account id) for Game
+        Coordinator requests; other accounts' saved sessions are not read. Empty means every
+        account on the Mac with a saved session (`--steam-account`).
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -35,7 +46,8 @@ in
         Label = "com.deadlock-api.deadlock-api-ingest";
         ProgramArguments = [
           "${cfg.package}/bin/deadlock-api-ingest"
-        ] ++ lib.optional (!cfg.gc) "--no-gc";
+        ] ++ lib.optional (!cfg.gc) "--no-gc"
+          ++ lib.concatMap (account: [ "--steam-account" account ]) cfg.steamAccounts;
         RunAtLoad = true;
         # Restarted when it fails, not after a clean exit (e.g. when another copy already runs).
         KeepAlive.SuccessfulExit = false;
