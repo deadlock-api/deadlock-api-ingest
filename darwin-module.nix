@@ -47,7 +47,8 @@ in
         ProgramArguments = [
           "${cfg.package}/bin/deadlock-api-ingest"
         ] ++ lib.optional (!cfg.gc) "--no-gc"
-          ++ lib.concatMap (account: [ "--steam-account" account ]) cfg.steamAccounts;
+          # The CLI rejects --steam-account next to --no-gc.
+          ++ lib.optionals cfg.gc (lib.concatMap (account: [ "--steam-account" account ]) cfg.steamAccounts);
         RunAtLoad = true;
         # Restarted when it fails, not after a clean exit (e.g. when another copy already runs).
         KeepAlive.SuccessfulExit = false;

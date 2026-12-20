@@ -34,7 +34,8 @@ struct Args {
     #[arg(
         long = "steam-account",
         value_name = "ACCOUNT",
-        conflicts_with = "no_gc"
+        conflicts_with = "no_gc",
+        value_parser = non_blank
     )]
     steam_accounts: Vec<String>,
 
@@ -69,6 +70,16 @@ struct Args {
     /// Usage: deadlock-api-ingest -- %command%
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     command: Vec<String>,
+}
+
+/// A blank `--steam-account` must not end up as "no filter", which would select every account.
+fn non_blank(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        Err("must not be empty".to_string())
+    } else {
+        Ok(value.to_string())
+    }
 }
 
 mod console;
@@ -347,6 +358,12 @@ mod tests {
             Args::try_parse_from(["deadlock-api-ingest", "--steam-account", "x", "--no-gc"])
                 .is_err()
         );
+        for blank in ["", " ", "\t"] {
+            assert!(
+                Args::try_parse_from(["deadlock-api-ingest", "--steam-account", blank]).is_err(),
+                "{blank:?}"
+            );
+        }
     }
 
     use std::time::Instant;

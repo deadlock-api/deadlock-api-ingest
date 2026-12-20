@@ -51,7 +51,6 @@ pub(crate) fn set_account_filter(accounts: Vec<String>) {
     let accounts = accounts
         .into_iter()
         .map(|a| a.trim().to_lowercase())
-        .filter(|a| !a.is_empty())
         .collect();
     if ACCOUNT_FILTER.set(accounts).is_err() {
         warn!("gc: Steam account filter was already set, ignoring");
