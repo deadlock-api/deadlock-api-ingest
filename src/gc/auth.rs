@@ -57,17 +57,17 @@ pub(crate) fn set_account_filter(accounts: Vec<String>) {
     }
 }
 
-/// Whether `filter` lets the account through. `account_name` is already lowercase.
-fn account_selected(filter: &[String], steam_id64: u64, account_name: &str) -> bool {
-    filter.is_empty()
-        || filter.iter().any(|f| {
-            f == account_name
-                || f.parse::<u64>()
-                    .is_ok_and(|id| id == steam_id64 || id == u64::from(account_id_of(steam_id64)))
-        })
+/// Whether `selector` names the account. `account_name` is already lowercase.
+fn selector_matches(selector: &str, steam_id64: u64, account_name: &str) -> bool {
+    selector == account_name
+        || selector
+            .parse::<u64>()
+            .is_ok_and(|id| id == steam_id64 || id == u64::from(account_id_of(steam_id64)))
 }
 
 /// Drops the accounts `filter` doesn't select, so their saved sessions are never read.
+/// A selector that names more than one account (e.g. a numeric login name that is also
+/// another account's id) is refused rather than letting it select both.
 fn apply_account_filter(
     accounts: Vec<(u64, String)>,
     filter: &[String],
@@ -75,9 +75,25 @@ fn apply_account_filter(
     if filter.is_empty() {
         return Ok(accounts);
     }
+    for selector in filter {
+        let matches = accounts
+            .iter()
+            .filter(|(steam_id64, name)| selector_matches(selector, *steam_id64, name))
+            .count();
+        if matches > 1 {
+            return Err(err(format!(
+                "--steam-account {selector} matches {matches} Steam accounts on this PC; \
+                 use the account's 64-bit Steam ID instead"
+            )));
+        }
+    }
     let selected: Vec<_> = accounts
         .into_iter()
-        .filter(|(steam_id64, name)| account_selected(filter, *steam_id64, name))
+        .filter(|(steam_id64, name)| {
+            filter
+                .iter()
+                .any(|selector| selector_matches(selector, *steam_id64, name))
+        })
         .collect();
     if selected.is_empty() {
         return Err(err(format!(
@@ -387,6 +403,20 @@ mod tests {
             let kept = apply_account_filter(accounts(), &[f.to_string()]).unwrap();
             assert_eq!(kept, vec![(76561197960287930, "main".to_string())], "{f}");
         }
+    }
+
+    #[test]
+    fn account_filter_refuses_selector_naming_two_accounts() {
+        // "22202" is one account's login name and the other's account id.
+        let accounts = vec![
+            (76561197960287930, "someone".to_string()),
+            (76561198000000000, "22202".to_string()),
+        ];
+        let e = apply_account_filter(accounts.clone(), &["22202".to_string()]).unwrap_err();
+        assert!(e.to_string().contains("matches 2 Steam accounts"), "{e}");
+        // The 64-bit Steam ID still picks exactly one.
+        let kept = apply_account_filter(accounts, &["76561197960287930".to_string()]).unwrap();
+        assert_eq!(kept, vec![(76561197960287930, "someone".to_string())]);
     }
 
     #[test]

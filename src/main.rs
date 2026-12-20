@@ -34,7 +34,8 @@ struct Args {
     #[arg(
         long = "steam-account",
         value_name = "ACCOUNT",
-        conflicts_with = "no_gc",
+        // The status window and installer start the watcher without it (see the README).
+        conflicts_with_all = ["no_gc", "gui", "install"],
         value_parser = non_blank
     )]
     steam_accounts: Vec<String>,
@@ -358,6 +359,13 @@ mod tests {
             Args::try_parse_from(["deadlock-api-ingest", "--steam-account", "x", "--no-gc"])
                 .is_err()
         );
+        for mode in ["--gui", "--install"] {
+            assert!(
+                Args::try_parse_from(["deadlock-api-ingest", "--steam-account", "x", mode])
+                    .is_err(),
+                "{mode}"
+            );
+        }
         for blank in ["", " ", "\t"] {
             assert!(
                 Args::try_parse_from(["deadlock-api-ingest", "--steam-account", blank]).is_err(),
