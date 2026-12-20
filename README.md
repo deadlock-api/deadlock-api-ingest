@@ -8,7 +8,7 @@ The application scans Steam's local HTTP cache directory (`Steam/appcache/httpca
 
 While Deadlock runs, it also reads match salts from the game's memory, read-only: the replies the game gets when it loads a match, and replay addresses it keeps. That covers matches whose files Steam hasn't downloaded. It never writes to or injects anything into the game. Pass `--no-memory` to turn this off. This works on Windows and Linux, not on macOS.
 
-While Deadlock is closed, every 30 minutes, it also asks Steam's Game Coordinator for match salts deadlock-api doesn't have yet. It logs in with the saved session of every Steam account on the PC that has "remember me" on (the refresh token in Steam's `local.vdf`), checks which of that account's Steam friends play Deadlock, and fetches their new matches first, then matches from deadlock-api's list of missing ones. Each account makes at most 40 metadata requests and 20 friend match-history requests a day. The salts go to deadlock-api like the cache ones, credited to the account that fetched them. Pass `--no-gc` to turn this off; the launch option below never runs it.
+While Deadlock is closed, every 30 minutes, it also asks Steam's Game Coordinator for match salts deadlock-api doesn't have yet. It logs in with the saved session of every Steam account on the PC that has "remember me" on (the refresh token in Steam's `local.vdf`), checks which of that account's Steam friends play Deadlock, and fetches their new matches first, then matches from deadlock-api's list of missing ones. Each account makes at most 40 metadata requests and 20 friend match-history requests a day. The salts go to deadlock-api like the cache ones, credited to the account that fetched them. Pass `--no-gc` to turn this off; the launch option below never runs it. To use only some of the accounts, pass `--steam-account` with the account's login name, 64-bit Steam ID or account ID, once per account (e.g. `--steam-account my_login_name`): the other accounts' saved sessions are then never read. The installers and the status window (`--gui`) start the tool without it, so add it to the command they set up to start the tool automatically; the status window may start the tool again without it.
 
 **Key Features:**
 - 🔒 **Privacy-focused**: Sends only match ids and salts, your Steam account ID and, for the Steam requests, your friends' account IDs
@@ -208,6 +208,7 @@ Add the flake's nix-darwin module to your configuration:
           system.primaryUser = "your-username";
           services.deadlock-api-ingest.enable = true;
           # services.deadlock-api-ingest.gc = false;  # same as --no-gc
+          # services.deadlock-api-ingest.steamAccounts = [ "my_login_name" ];  # same as --steam-account
         }
       ];
     };
@@ -336,7 +337,7 @@ If you prefer to install manually, you can download the appropriate binary from 
 
 - Only reads Steam's local cache files and, while Deadlock runs, the game's memory (read-only, `--no-memory` turns it off)
 - **Minimal Data**: Looks only for match IDs and salts. It sends those and your Steam account ID (to credit your uploads) to the Deadlock API, and keeps a local log of what it submitted (`fetched-salts.jsonl`)
-- **Steam sessions**: The Steam requests use the saved sessions of the Steam accounts on the PC. The sessions go only to Steam, never to deadlock-api. To find friends' new matches, the tool sends your Steam friends' account IDs to deadlock-api. `--no-gc` turns all of this off
+- **Steam sessions**: The Steam requests use the saved sessions of the Steam accounts on the PC. The sessions go only to Steam, never to deadlock-api. To find friends' new matches, the tool sends your Steam friends' account IDs to deadlock-api. `--steam-account` limits it to the accounts you name, and `--no-gc` turns all of this off
 - **Read-Only Access**: Never modifies files and never writes to or injects anything into the game
 - **Open Source**: Full source code is available for review and audit
 

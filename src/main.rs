@@ -29,6 +29,17 @@ struct Args {
     #[arg(long)]
     no_gc: bool,
 
+    /// Only use this Steam account for Game Coordinator requests: its login name, 64-bit Steam ID
+    /// or account id. Repeat for several accounts. Other accounts' saved sessions are not read
+    #[arg(
+        long = "steam-account",
+        value_name = "ACCOUNT",
+        // The status window and installer start the watcher without it (see the README).
+        conflicts_with_all = ["no_gc", "gui", "install"],
+        value_parser = non_blank
+    )]
+    steam_accounts: Vec<String>,
+
     /// Disable reading match salts from Deadlock's memory while it runs
     #[arg(long)]
     no_memory: bool,
@@ -60,6 +71,16 @@ struct Args {
     /// Usage: deadlock-api-ingest -- %command%
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     command: Vec<String>,
+}
+
+/// A blank `--steam-account` must not end up as "no filter", which would select every account.
+fn non_blank(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        Err("must not be empty".to_string())
+    } else {
+        Ok(value.to_string())
+    }
 }
 
 mod console;
@@ -191,6 +212,8 @@ fn main() {
         info!("Log files are being written to: {}", log_dir.display());
     }
 
+    gc::set_account_filter(args.steam_accounts);
+
     if args.own_matches {
         std::process::exit(i32::from(!gc::run_own_matches_blocking()));
     }
@@ -320,6 +343,37 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn steam_account_is_repeatable() {
+        let args = Args::try_parse_from([
+            "deadlock-api-ingest",
+            "--steam-account",
+            "main",
+            "--steam-account",
+            "76561197960287930",
+        ])
+        .unwrap();
+        assert_eq!(args.steam_accounts, ["main", "76561197960287930"]);
+        assert!(
+            Args::try_parse_from(["deadlock-api-ingest", "--steam-account", "x", "--no-gc"])
+                .is_err()
+        );
+        for mode in ["--gui", "--install"] {
+            assert!(
+                Args::try_parse_from(["deadlock-api-ingest", "--steam-account", "x", mode])
+                    .is_err(),
+                "{mode}"
+            );
+        }
+        for blank in ["", " ", "\t"] {
+            assert!(
+                Args::try_parse_from(["deadlock-api-ingest", "--steam-account", blank]).is_err(),
+                "{blank:?}"
+            );
+        }
+    }
+
     use std::time::Instant;
 
     #[test]
