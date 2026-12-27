@@ -25,6 +25,8 @@ mod friends;
 mod quota;
 mod store;
 
+pub(crate) use auth::set_account_filter;
+
 use core::time::Duration;
 use std::collections::HashSet;
 

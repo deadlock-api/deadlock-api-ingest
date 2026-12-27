@@ -47,6 +47,17 @@ in {
         service only ever opens Deadlock's /proc/<pid>/mem, read-only.
       '';
     };
+
+    steamAccounts = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [ "my_login_name" ];
+      description = ''
+        Only use these Steam accounts (login name, 64-bit Steam ID or account id) for Game
+        Coordinator requests; other accounts' saved sessions are not read. Empty means every
+        account on the PC with a saved session (`--steam-account`).
+      '';
+    };
   };
 
   config = mkIf cfg.enable {
@@ -73,7 +84,11 @@ in {
         Type = "simple";
         User = cfg.user;
         Group = cfg.group;
-        ExecStart = "${cfg.package}/bin/deadlock-api-ingest" + optionalString (!cfg.readGameMemory) " --no-memory";
+        ExecStart = escapeShellArgs (
+          [ "${cfg.package}/bin/deadlock-api-ingest" ]
+          ++ optional (!cfg.readGameMemory) "--no-memory"
+          ++ concatMap (account: [ "--steam-account" account ]) cfg.steamAccounts
+        );
         # A fresh user has no data directory yet; runuser creates it owned by the user, not root.
         ExecStartPre = "+${pkgs.util-linux}/bin/runuser -u ${cfg.user} -- ${pkgs.coreutils}/bin/mkdir -p ${dataDir}";
         Restart = "on-failure";
