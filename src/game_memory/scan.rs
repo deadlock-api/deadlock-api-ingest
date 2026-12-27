@@ -18,14 +18,20 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
 
 /// The reply object is twelve 32-bit words: a vtable pointer, eight zero bytes of internal
 /// metadata, has-bits, a zero cached size, then the six proto fields in order. Words 2 to 6
-/// are always the same for a successful reply with every field set.
+/// are always the same for a successful reply with the given fields set.
 const REPLY_SIZE: usize = 48;
-const REPLY_FIXED: [u8; 20] = [
-    0, 0, 0, 0, 0, 0, 0, 0, // internal metadata
-    0x3f, 0, 0, 0, // has-bits: all six fields
-    0, 0, 0, 0, // cached size
-    1, 0, 0, 0, // result: success
-];
+const fn reply_fixed(has_bits: u8) -> [u8; 20] {
+    [
+        0, 0, 0, 0, 0, 0, 0, 0, // internal metadata
+        has_bits, 0, 0, 0, // has-bits
+        0, 0, 0, 0, // cached size
+        1, 0, 0, 0, // result: success
+    ]
+}
+const COMPLETE_REPLY: [u8; 20] = reply_fixed(0b11_1111);
+/// Every field but `replay_salt`, the second one: the Game Coordinator leaves it out for
+/// some matches.
+const REPLY_WITHOUT_REPLAY_SALT: [u8; 20] = reply_fixed(0b11_1101);
 const REPLY_FIXED_AT: usize = 8;
 /// Unix times the reply could hold (2020 to 2038).
 const UNIX_TIMES: RangeInclusive<u32> = 1_577_836_800..=2_145_916_800;
@@ -35,17 +41,25 @@ pub(super) fn metadata_replies(
     buf: &[u8],
     base: usize,
 ) -> impl Iterator<Item = CMsgClientToGcGetMatchMetaDataResponse> {
-    memmem::find_iter(buf, &REPLY_FIXED).filter_map(move |hit| {
-        let at = hit.checked_sub(REPLY_FIXED_AT)?;
-        // The heap aligns the object to 16 bytes.
-        if !base.wrapping_add(at).is_multiple_of(16) {
-            return None;
-        }
-        reply_from(buf.get(at..)?.first_chunk()?)
-    })
+    let complete = memmem::find_iter(buf, &COMPLETE_REPLY).map(|hit| (hit, true));
+    let without_replay_salt =
+        memmem::find_iter(buf, &REPLY_WITHOUT_REPLAY_SALT).map(|hit| (hit, false));
+    complete
+        .chain(without_replay_salt)
+        .filter_map(move |(hit, has_replay_salt)| {
+            let at = hit.checked_sub(REPLY_FIXED_AT)?;
+            // The heap aligns the object to 16 bytes.
+            if !base.wrapping_add(at).is_multiple_of(16) {
+                return None;
+            }
+            reply_from(buf.get(at..)?.first_chunk()?, has_replay_salt)
+        })
 }
 
-fn reply_from(bytes: &[u8; REPLY_SIZE]) -> Option<CMsgClientToGcGetMatchMetaDataResponse> {
+fn reply_from(
+    bytes: &[u8; REPLY_SIZE],
+    has_replay_salt: bool,
+) -> Option<CMsgClientToGcGetMatchMetaDataResponse> {
     let words: [[u8; 4]; 12] = bytes.as_chunks().0.try_into().ok()?;
     let [
         _,
@@ -60,13 +74,14 @@ fn reply_from(bytes: &[u8; REPLY_SIZE]) -> Option<CMsgClientToGcGetMatchMetaData
     // A user-space pointer into a loaded module: 0x7ff… on Windows, 0x6fff… under Proton.
     let plausible = (1..=0x7fff).contains(&vtable_high)
         && metadata_salt != 0
+        && (has_replay_salt || replay_salt == 0) // an unset field is zero
         && (1..=4000).contains(&group_id)
         && UNIX_TIMES.contains(&valid_through)
         && UNIX_TIMES.contains(&processing_through)
         && valid_through > processing_through;
     plausible.then(|| CMsgClientToGcGetMatchMetaDataResponse {
         result: Some(EResult::KEResultSuccess.into()),
-        replay_salt: Some(replay_salt),
+        replay_salt: has_replay_salt.then_some(replay_salt),
         metadata_salt: Some(metadata_salt),
         replay_valid_through: Some(valid_through),
         replay_group_id: Some(group_id),
@@ -238,8 +253,31 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_reply_without_a_replay_salt() {
+        let mut reply = LIVE_REPLY;
+        reply[4] = 0b11_1101;
+        assert_eq!(
+            metadata_replies(&words(&reply), 0).count(),
+            0,
+            "an unset replay salt is zero"
+        );
+        reply[7] = 0;
+        let found: Vec<_> = metadata_replies(&words(&reply), 0).collect();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (
+                found[0].replay_salt,
+                found[0].metadata_salt,
+                found[0].replay_group_id
+            ),
+            (None, Some(818_291_387), Some(273))
+        );
+    }
+
+    #[test]
     fn a_failed_or_partial_reply_is_not_read() {
-        for (word, value) in [(6, 7), (4, 0b111), (10, 0), (1, 0)] {
+        // Without the metadata salt (0b11_1011), a reply is still skipped.
+        for (word, value) in [(6, 7), (4, 0b111), (4, 0b11_1011), (10, 0), (1, 0)] {
             let mut reply = LIVE_REPLY;
             reply[word] = value;
             assert_eq!(metadata_replies(&words(&reply), 0).count(), 0);
