@@ -623,10 +623,10 @@ async fn run_own_account(
     let account = ctx.account_id();
     let session = GcSession::connect(ctx).await?;
     let (history, history_complete) = session.fetch_match_history(account).await?;
-    let known = {
-        let ids = history.clone();
-        blocking(move || api::known_match_ids(&ids)).await?
-    };
+    let history_len = history.len();
+    let candidates = fresh_newest_first(history, done, usize::MAX);
+    // Submit even matches past our local retry cap so other workers can try them.
+    let (known, missing) = blocking(move || api::prepare_own_history(candidates)).await?;
     let given_up = store.map_or_else(HashSet::new, |store| {
         if let Err(e) = store.forget_salt_attempts(&known) {
             warn!("gc: {e}");
@@ -636,14 +636,11 @@ async fn run_own_account(
             .inspect_err(|e| warn!("gc: {e}"))
             .unwrap_or_default()
     });
-    let (missing, skipped): (Vec<u64>, Vec<u64>) = history
-        .iter()
-        .copied()
-        .filter(|id| !known.contains(id) && !done.contains(id))
-        .partition(|id| !given_up.contains(id));
+    let (missing, skipped): (Vec<u64>, Vec<u64>) =
+        missing.into_iter().partition(|id| !given_up.contains(id));
     info!(
         "gc: account {account} has {} match(es) in history, {} missing salts (~20s each)",
-        history.len(),
+        history_len,
         missing.len()
     );
     if !skipped.is_empty() {

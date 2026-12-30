@@ -205,21 +205,24 @@ fn post_salts(url: &str, salts: &[Salts], retry_delay: Duration) -> Result<(), E
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use core::sync::atomic::{AtomicUsize, Ordering};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
-    use std::sync::Arc;
+    use std::sync::mpsc;
 
     /// A local server answering its `n`th request with `answers[n]` (the last one once
-    /// they run out); returns its URL and a count of the requests it got.
-    pub(crate) fn serve(answers: &'static [(u16, &'static str)]) -> (String, Arc<AtomicUsize>) {
+    /// they run out); returns its URL and a receiver for the request lines.
+    pub(crate) fn serve(
+        answers: &'static [(u16, &'static str)],
+    ) -> (String, mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
-        let requests = Arc::new(AtomicUsize::new(0));
-        let count = Arc::clone(&requests);
+        let (tx, requests) = mpsc::channel();
         std::thread::spawn(move || {
-            for stream in listener.incoming() {
+            for (n, stream) in listener.incoming().enumerate() {
                 let mut reader = BufReader::new(stream.unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let _ = tx.send(request.trim_end().to_owned());
                 let mut content_length = 0;
                 loop {
                     let mut line = String::new();
@@ -235,7 +238,6 @@ pub(crate) mod tests {
                 }
                 reader.read_exact(&mut vec![0; content_length]).unwrap();
 
-                let n = count.fetch_add(1, Ordering::SeqCst);
                 let (status, body) = answers[n.min(answers.len() - 1)];
                 write!(
                     reader.get_mut(),
@@ -262,7 +264,7 @@ pub(crate) mod tests {
     fn a_client_error_is_not_retried_and_keeps_the_apis_reason() {
         let (url, requests) = serve(&[(422, "Too many salts provided (max 1000, got 1001)")]);
         let err = post_salts(&url, &[salt(1)], Duration::ZERO).unwrap_err();
-        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert_eq!(requests.try_iter().count(), 1);
         assert_eq!(
             err.to_string(),
             "API answered 422: Too many salts provided (max 1000, got 1001)"
@@ -273,14 +275,14 @@ pub(crate) mod tests {
     fn server_errors_and_rate_limits_are_retried() {
         let (url, requests) = serve(&[(500, ""), (429, ""), (503, ""), (200, "")]);
         post_salts(&url, &[salt(1)], Duration::ZERO).unwrap();
-        assert_eq!(requests.load(Ordering::SeqCst), 4);
+        assert_eq!(requests.try_iter().count(), 4);
     }
 
     #[test]
     fn retries_stop_after_max_attempts_with_the_last_answer() {
         let (url, requests) = serve(&[(500, "down")]);
         let err = post_salts(&url, &[salt(1)], Duration::ZERO).unwrap_err();
-        assert_eq!(requests.load(Ordering::SeqCst), MAX_ATTEMPTS as usize);
+        assert_eq!(requests.try_iter().count(), MAX_ATTEMPTS as usize);
         assert_eq!(err.to_string(), "API answered 500: down");
     }
 
