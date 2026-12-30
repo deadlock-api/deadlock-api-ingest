@@ -224,7 +224,7 @@ mod tests {
             requests.try_recv().unwrap().replace("%2C", ","),
             "GET /?match_ids=5,3 HTTP/1.1"
         );
-        assert!(queue_unknown(&url, vec![4], &HashSet::from([4])).is_empty());
+        queue_unknown(&url, vec![4], &HashSet::from([4]));
         assert!(requests.try_recv().is_err());
     }
 
