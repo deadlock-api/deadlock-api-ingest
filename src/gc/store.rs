@@ -2,7 +2,7 @@
 //! timestamps (so the caps survive restarts) and a GC "backoff until" for accounts whose
 //! handshake is known-broken (e.g. they don't own the game); globally, a per-friend
 //! "don't re-check until" so friends shared by several accounts are looked up once, and
-//! per-match salt fetch attempts so a match deadlock-api never gets metadata for (Valve
+//! per-match salt fetch attempts so a match deadlock-api never stores salts for (Valve
 //! sometimes can't serve it) is given up on after [`MAX_SALT_ATTEMPTS`]. A single JSON
 //! file in the app data dir, loaded and saved whole — the data is tiny.
 
@@ -21,7 +21,7 @@ use super::quota::{
 const STORE_FILE: &str = "gc-quota.json";
 const LOCK_FILE: &str = "gc-quota.lock";
 /// Salt fetches per match before it is given up on for good. Each attempt is a match
-/// deadlock-api still had no metadata for, so its salts were fetched again.
+/// deadlock-api still had no salts for, so its salts were fetched again.
 pub(crate) const MAX_SALT_ATTEMPTS: u32 = 3;
 
 pub(crate) use crate::utils::now_secs;
@@ -43,7 +43,7 @@ struct StoreData {
     /// Friend account id -> unix time before which their history isn't looked up again.
     #[serde(default)]
     friend_cooldowns: HashMap<u32, i64>,
-    /// Match id -> salt fetches so far, for matches deadlock-api had no metadata for.
+    /// Match id -> salt fetches so far, for matches deadlock-api had no salts for.
     #[serde(default)]
     salt_attempts: HashMap<u64, u32>,
 }
@@ -146,7 +146,7 @@ impl GcStore {
     }
 
     /// Matches whose salts were fetched [`MAX_SALT_ATTEMPTS`] times without deadlock-api
-    /// ever getting their metadata; they are never fetched again.
+    /// ever storing their salts; they are never fetched again.
     pub(crate) fn given_up_matches(&self) -> Result<HashSet<u64>, GcError> {
         Ok(self
             .load()?
@@ -163,7 +163,7 @@ impl GcStore {
         self.save(&data)
     }
 
-    /// Drops the attempt counts of matches deadlock-api now has metadata for.
+    /// Drops the attempt counts of matches deadlock-api now has salts for.
     pub(crate) fn forget_salt_attempts(&self, known: &HashSet<u64>) -> Result<(), GcError> {
         let mut data = self.load()?;
         let before = data.salt_attempts.len();

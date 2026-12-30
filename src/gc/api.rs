@@ -16,8 +16,9 @@ use super::error::GcError;
 const TO_FETCH_URL: &str = "https://api.deadlock-api.com/v1/matches/to-fetch";
 const TO_FETCH_RELEASE_URL: &str = "https://api.deadlock-api.com/v1/matches/to-fetch/release";
 const CLAIM_COOKIE: &str = "to_fetch_claim";
+const STORED_SALTS_URL: &str = "https://api.deadlock-api.com/v1/matches/salts/stored";
 const METADATA_URL: &str = "https://api.deadlock-api.com/v1/matches/metadata";
-const METADATA_CHUNK: usize = 100;
+const MATCH_IDS_CHUNK: usize = 100;
 const PLAYERS_STEAM_URL: &str = "https://api.deadlock-api.com/v1/players/steam";
 const PLAYERS_STEAM_CHUNK: usize = 1000;
 
@@ -115,24 +116,56 @@ pub(crate) fn release_to_fetch() {
     }
 }
 
-#[derive(Deserialize)]
-struct MatchIdRow {
-    match_id: u64,
+/// Check stored salts without fetching from Steam or queueing missing matches.
+pub(crate) fn known_match_ids(match_ids: &[u64]) -> Result<HashSet<u64>, GcError> {
+    stored_match_ids(STORED_SALTS_URL, match_ids)
 }
 
-/// The subset of `match_ids` deadlock-api already has metadata for (and therefore salts).
-pub(crate) fn known_match_ids(match_ids: &[u64]) -> Result<HashSet<u64>, GcError> {
+fn stored_match_ids(url: &str, match_ids: &[u64]) -> Result<HashSet<u64>, GcError> {
     let mut known = HashSet::new();
-    for chunk in match_ids.chunks(METADATA_CHUNK) {
-        let req = client()
-            .get(METADATA_URL)
+    for chunk in match_ids.chunks(MATCH_IDS_CHUNK) {
+        // No matches is a successful empty array. A 404 is a failed lookup.
+        let mut resp = client()
+            .get(url)
             .query("match_ids", join_ids(chunk))
-            .query("include_info", "true")
-            .query("limit", METADATA_CHUNK.to_string());
-        let rows: Vec<MatchIdRow> = get_json(req, "metadata")?;
-        known.extend(rows.into_iter().map(|r| r.match_id));
+            .call()
+            .map_err(|e| GcError::Api(format!("stored salts request failed: {e}")))?;
+        let stored: Vec<u64> = read_json(&mut resp, "stored salts")?;
+        known.extend(stored);
     }
     Ok(known)
+}
+
+/// Ask for background recovery before starting the slow per-match Steam requests.
+/// Only unknown salts need a bulk metadata request, which shares the stats budget.
+pub(crate) fn prepare_own_history(ids: Vec<u64>) -> Result<(HashSet<u64>, Vec<u64>), GcError> {
+    let known = known_match_ids(&ids)?;
+    let missing = queue_unknown(METADATA_URL, ids, &known);
+    Ok((known, missing))
+}
+
+fn queue_unknown(url: &str, mut ids: Vec<u64>, known: &HashSet<u64>) -> Vec<u64> {
+    ids.retain(|id| !known.contains(id));
+    if let Err(e) = queue_missing(url, &ids) {
+        warn!("gc: {e}. Continuing with Steam recovery.");
+    }
+    ids
+}
+
+fn queue_missing(url: &str, ids: &[u64]) -> Result<(), GcError> {
+    for chunk in ids.chunks(MATCH_IDS_CHUNK) {
+        // The API schedules unknown ids before querying metadata. A batch with
+        // no metadata returns 404 even though the queue request was accepted.
+        match client().get(url).query("match_ids", join_ids(chunk)).call() {
+            Ok(_) | Err(ureq::Error::StatusCode(404)) => {}
+            Err(e) => {
+                return Err(GcError::Api(format!(
+                    "could not queue all missing matches: {e}"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -179,6 +212,47 @@ mod tests {
     use super::*;
 
     use ureq::http::HeaderValue;
+
+    use crate::utils::tests::serve;
+
+    #[test]
+    fn queues_only_missing_ids_without_metadata_options() {
+        let (url, requests) = serve(&[(404, "No matches found")]);
+        let missing = queue_unknown(&url, vec![5, 4, 3], &HashSet::from([4]));
+        assert_eq!(missing, [5, 3]);
+        assert_eq!(
+            requests.try_recv().unwrap().replace("%2C", ","),
+            "GET /?match_ids=5,3 HTTP/1.1"
+        );
+        queue_unknown(&url, vec![4], &HashSet::from([4]));
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn empty_metadata_continues_but_rate_limit_leaves_all_ids_for_steam() {
+        let (url, requests) = serve(&[(404, ""), (429, "")]);
+        let ids: Vec<_> = (1..=201).rev().collect();
+        assert_eq!(queue_unknown(&url, ids.clone(), &HashSet::new()), ids);
+        assert_eq!(requests.try_iter().count(), 2);
+    }
+
+    #[test]
+    fn stored_salts_combines_batches_and_skips_missing_ids() {
+        let (url, _) = serve(&[(200, "[1,100]"), (200, "[101]")]);
+        let ids: Vec<_> = (1..=101).collect();
+        assert_eq!(
+            stored_match_ids(&url, &ids).unwrap(),
+            HashSet::from([1, 100, 101])
+        );
+    }
+
+    #[test]
+    fn stored_salts_distinguishes_empty_results_from_failed_lookups() {
+        let (url, _) = serve(&[(200, "[]"), (404, ""), (429, "")]);
+        assert!(stored_match_ids(&url, &[1]).unwrap().is_empty());
+        assert!(stored_match_ids(&url, &[1]).is_err());
+        assert!(stored_match_ids(&url, &[1]).is_err());
+    }
 
     #[test]
     fn parses_claim_cookie_value() {
