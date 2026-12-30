@@ -203,7 +203,7 @@ fn post_salts(url: &str, salts: &[Salts], retry_delay: Duration) -> Result<(), E
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use core::sync::atomic::{AtomicUsize, Ordering};
     use std::io::{BufRead, BufReader, Read, Write};
@@ -212,7 +212,7 @@ mod tests {
 
     /// A local server answering its `n`th request with `answers[n]` (the last one once
     /// they run out); returns its URL and a count of the requests it got.
-    fn serve(answers: &'static [(u16, &'static str)]) -> (String, Arc<AtomicUsize>) {
+    pub(crate) fn serve(answers: &'static [(u16, &'static str)]) -> (String, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let requests = Arc::new(AtomicUsize::new(0));

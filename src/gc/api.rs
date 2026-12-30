@@ -16,8 +16,8 @@ use super::error::GcError;
 const TO_FETCH_URL: &str = "https://api.deadlock-api.com/v1/matches/to-fetch";
 const TO_FETCH_RELEASE_URL: &str = "https://api.deadlock-api.com/v1/matches/to-fetch/release";
 const CLAIM_COOKIE: &str = "to_fetch_claim";
-const METADATA_URL: &str = "https://api.deadlock-api.com/v1/matches/metadata";
-const METADATA_CHUNK: usize = 100;
+const STORED_SALTS_URL: &str = "https://api.deadlock-api.com/v1/matches/salts/stored";
+const STORED_SALTS_CHUNK: usize = 100;
 const PLAYERS_STEAM_URL: &str = "https://api.deadlock-api.com/v1/players/steam";
 const PLAYERS_STEAM_CHUNK: usize = 1000;
 
@@ -115,22 +115,22 @@ pub(crate) fn release_to_fetch() {
     }
 }
 
-#[derive(Deserialize)]
-struct MatchIdRow {
-    match_id: u64,
+/// Check stored salts without fetching from Steam or queueing missing matches.
+pub(crate) fn known_match_ids(match_ids: &[u64]) -> Result<HashSet<u64>, GcError> {
+    stored_match_ids(STORED_SALTS_URL, match_ids)
 }
 
-/// The subset of `match_ids` deadlock-api already has metadata for (and therefore salts).
-pub(crate) fn known_match_ids(match_ids: &[u64]) -> Result<HashSet<u64>, GcError> {
+fn stored_match_ids(url: &str, match_ids: &[u64]) -> Result<HashSet<u64>, GcError> {
     let mut known = HashSet::new();
-    for chunk in match_ids.chunks(METADATA_CHUNK) {
-        let req = client()
-            .get(METADATA_URL)
+    for chunk in match_ids.chunks(STORED_SALTS_CHUNK) {
+        // No matches is a successful empty array. A 404 is a failed lookup.
+        let mut resp = client()
+            .get(url)
             .query("match_ids", join_ids(chunk))
-            .query("include_info", "true")
-            .query("limit", METADATA_CHUNK.to_string());
-        let rows: Vec<MatchIdRow> = get_json(req, "metadata")?;
-        known.extend(rows.into_iter().map(|r| r.match_id));
+            .call()
+            .map_err(|e| GcError::Api(format!("stored salts request failed: {e}")))?;
+        let stored: Vec<u64> = read_json(&mut resp, "stored salts")?;
+        known.extend(stored);
     }
     Ok(known)
 }
@@ -179,6 +179,26 @@ mod tests {
     use super::*;
 
     use ureq::http::HeaderValue;
+
+    use crate::utils::tests::serve;
+
+    #[test]
+    fn stored_salts_combines_batches_and_skips_missing_ids() {
+        let (url, _) = serve(&[(200, "[1,100]"), (200, "[101]")]);
+        let ids: Vec<_> = (1..=101).collect();
+        assert_eq!(
+            stored_match_ids(&url, &ids).unwrap(),
+            HashSet::from([1, 100, 101])
+        );
+    }
+
+    #[test]
+    fn stored_salts_distinguishes_empty_results_from_failed_lookups() {
+        let (url, _) = serve(&[(200, "[]"), (404, ""), (429, "")]);
+        assert!(stored_match_ids(&url, &[1]).unwrap().is_empty());
+        assert!(stored_match_ids(&url, &[1]).is_err());
+        assert!(stored_match_ids(&url, &[1]).is_err());
+    }
 
     #[test]
     fn parses_claim_cookie_value() {
